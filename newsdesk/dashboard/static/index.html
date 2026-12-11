@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>newsdesk</title>
+<style>
+  :root { --bg:#fafaf9; --fg:#1c1917; --muted:#78716c; --line:#e7e5e4; --card:#fff;
+          --held:#b45309; --ok:#15803d; --bad:#b91c1c; --accent:#1d4ed8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0c0a09; --fg:#f5f5f4; --muted:#a8a29e;
+          --line:#292524; --card:#1c1917; --held:#f59e0b; --ok:#4ade80; --bad:#f87171; --accent:#93c5fd; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; padding:16px; }
+  @media (max-width: 800px) { main { grid-template-columns:1fr; } }
+  button, select, input { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .row { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--card); margin-bottom:8px; cursor:pointer; }
+  .row:hover { border-color:var(--accent); }
+  .meta { color:var(--muted); font-size:12px; }
+  .state { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .HELD { color:var(--held); } .PUBLISHED { color:var(--ok); } .REJECTED, .FAILED { color:var(--bad); }
+  #detail { position:sticky; top:16px; align-self:start; }
+  pre { white-space:pre-wrap; word-break:break-word; font-size:12px; }
+  .counts span { margin-right:12px; }
+  #err { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>newsdesk</h1>
+  <input id="token" type="password" placeholder="dashboard token" autocomplete="off">
+  <select id="state">
+    <option value="">all states</option>
+    <option>HELD</option><option selected>PENDING_APPROVAL</option><option>APPROVED</option>
+    <option>PUBLISHED</option><option>FAILED</option><option>REJECTED</option><option>DUPLICATE</option>
+  </select>
+  <button id="refresh">Refresh</button>
+  <button id="newpost">New story</button>
+  <span class="counts meta" id="counts"></span>
+  <span id="err"></span>
+</header>
+<main>
+  <section id="postform" class="row" hidden>
+    <h4>New story</h4>
+    <p class="meta">It goes through every check and the normal approval, like any feed item.</p>
+    <input id="p_title" placeholder="Title (required)" style="width:100%"><br><br>
+    <textarea id="p_body" rows="5" placeholder="What happened, with the source's figures" style="width:100%"></textarea><br><br>
+    <input id="p_url" placeholder="Source URL (optional)" style="width:60%">
+    <input id="p_region" placeholder="Region e.g. US" style="width:8em">
+    <button id="p_send" class="primary">Submit</button>
+  </section>
+  <section id="list"></section>
+  <section id="detail" class="row" hidden></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+try { $('token').value = sessionStorage.getItem('nd_token') || ''; } catch (e) {}
+async function api(path, opts = {}) {
+  const tok = $('token').value.trim();
+  try { sessionStorage.setItem('nd_token', tok); } catch (e) {}
+  const r = await fetch(path, { ...opts, headers: { 'Authorization': 'Bearer ' + tok, 'Content-Type': 'application/json' } });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || r.status);
+  return body;
+}
+async function load() {
+  $('err').textContent = '';
+  try {
+    const s = await api('/api/summary');
+    $('counts').replaceChildren(...Object.entries(s.counts_24h).map(([k, v]) => el('span', '', `${k} ${v}`)),
+                                el('span', '', `published(24h) ${s.published_24h}`), el('span', '', `mode ${s.mode}`));
+    const st = $('state').value;
+    const items = await api('/api/items' + (st ? '?state=' + encodeURIComponent(st) : ''));
+    const list = $('list'); list.replaceChildren();
+    if (!items.length) list.append(el('p', 'meta', 'Nothing here.'));
+    for (const it of items) {
+      const r = el('div', 'row');
+      r.append(el('div', 'state ' + it.state, it.state + (it.gate ? ' · ' + it.gate : '') + (it.tier ? ' · tier ' + it.tier : '')));
+      r.append(el('div', '', it.headline || it.title));
+      r.append(el('div', 'meta', `${it.source} · ${it.fetched_at || ''}`));
+      if (it.reason) r.append(el('div', 'meta', it.reason));
+      r.onclick = () => show(it.id);
+      list.append(r);
+    }
+  } catch (e) { $('err').textContent = 'Error: ' + e.message; }
+}
+async function show(id) {
+  try {
+    const d = await api('/api/items/' + id);
+    const it = d.item, box = $('detail');
+    box.hidden = false; box.replaceChildren();
+    box.append(el('div', 'state ' + it.state, it.state), el('h3', '', it.headline || it.title));
+    if (it.body) box.append(el('p', '', it.body));
+    box.append(el('div', 'meta', `tags ${(it.tags || []).join(', ') || '—'} · category ${it.category || '—'} · event ${it.event_key || '—'}`));
+    if (it.url) { const a = el('a', '', 'source'); a.href = it.url; a.rel = 'noopener noreferrer'; a.target = '_blank'; box.append(a); }
+    if (['HELD', 'PENDING_APPROVAL'].includes(it.state)) {
+      const bar = el('div'); bar.style.margin = '10px 0';
+      const ok = el('button', 'primary', 'Approve'), no = el('button', '', 'Reject');
+      ok.onclick = () => decide(it.id, 'approve'); no.onclick = () => decide(it.id, 'reject');
+      bar.append(ok, ' ', no); box.append(bar);
+    }
+    box.append(el('h4', '', 'Decision trail'));
+    const pre = el('pre');
+    pre.textContent = d.decisions.map(x => `${x.ts}  ${x.stage}  ${x.from_state || ''}→${x.to_state || ''}  ${x.gate || ''}  ${x.reason || ''}`).join('\n');
+    box.append(pre);
+  } catch (e) { $('err').textContent = 'Error: ' + e.message; }
+}
+async function decide(id, what) {
+  const body = what === 'reject' ? { reason: prompt('Reason (optional)') || '' } : {};
+  try { await api(`/api/items/${id}/${what}`, { method: 'POST', body: JSON.stringify(body) }); await load(); await show(id); }
+  catch (e) { $('err').textContent = 'Error: ' + e.message; }
+}
+$('newpost').onclick = () => { $('postform').hidden = !$('postform').hidden; };
+$('p_send').onclick = async () => {
+  const body = { title: $('p_title').value, body: $('p_body').value, url: $('p_url').value, region: $('p_region').value };
+  try { const r = await api('/api/post', { method: 'POST', body: JSON.stringify(body) });
+        $('err').textContent = 'Submitted ' + r.id + ': it will appear once processed.';
+        $('p_title').value = $('p_body').value = $('p_url').value = ''; $('postform').hidden = true; }
+  catch (e) { $('err').textContent = 'Error: ' + e.message; }
+};
+$('refresh').onclick = load; $('state').onchange = load;
+if ($('token').value) load();
+</script>
+</body>
+</html>

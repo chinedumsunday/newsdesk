@@ -1,0 +1,286 @@
+# newsdesk behaviour. Secrets never go here: they live in .env and are referenced by
+# variable name (e.g. token_env: WEBHOOK_TOKEN). Every key has a default in
+# newsdesk/config.py; this file overrides those defaults. Run `newsdesk config-check`
+# after editing.
+
+app:
+  mode: dry-run                 # dry-run | live   (NEWSDESK_MODE in .env overrides)
+  database: sqlite:///data/newsdesk.db   # DATABASE_URL in .env overrides (postgres://… optional)
+  poll_seconds: 60              # pipeline cycle length
+  max_item_age_hours: 12        # older items are held (gate "age"), never published as new
+
+llm:
+  provider: anthropic           # anthropic | rules (offline, deterministic; used for dry-run without a key)
+  model: claude-haiku-5-5
+  effort: low
+  max_tokens: 2048              # includes any thinking tokens
+  max_attempts: 3               # after this many failures the item is held (gate "llm_failed")
+  hourly_budget: 120            # non-urgent calls per hour; official sources and data prints bypass it
+  timeout_seconds: 30
+
+# ── sources ──────────────────────────────────────────────────────────────────
+# type: rss | json_api | x | calendar.  official: true = primary source (central bank,
+# statistics agency); region: two-letter region for official feeds; lane: feeds a
+# category lane (see categories). Run `newsdesk audit-feeds` to check every URL.
+sources:
+  - {name: Federal Reserve press releases, type: rss, url: "https://www.federalreserve.gov/feeds/press_all.xml", official: true, region: US, category: central_bank, poll_seconds: 120}
+  - {name: Federal Reserve speeches, type: rss, url: "https://www.federalreserve.gov/feeds/speeches_and_testimony.xml", official: true, region: US, category: central_bank, poll_seconds: 300}
+  - {name: ECB press, type: rss, url: "https://www.ecb.europa.eu/rss/press.html", official: true, region: EU, category: central_bank, poll_seconds: 120}
+  - {name: Bank of England news, type: rss, url: "https://www.bankofengland.co.uk/rss/news", official: true, region: GB, category: central_bank, poll_seconds: 120}
+  - {name: Bank of England speeches, type: rss, url: "https://www.bankofengland.co.uk/rss/speeches", official: true, region: GB, category: central_bank, poll_seconds: 300}
+  - {name: Bank of Canada press releases, type: rss, url: "https://www.bankofcanada.ca/content_type/press-releases/feed/", official: true, region: CA, category: central_bank, poll_seconds: 120}
+  - {name: RBA media releases, type: rss, url: "https://www.rba.gov.au/rss/rss-cb-media-releases.xml", official: true, region: AU, category: central_bank, poll_seconds: 120}
+  - {name: Bank of Japan what's new, type: rss, url: "https://www.boj.or.jp/en/rss/whatsnew.xml", official: true, region: JP, category: central_bank, poll_seconds: 300}
+  - {name: BBC Business, type: rss, url: "https://feeds.bbci.co.uk/news/business/rss.xml", poll_seconds: 180}
+  - {name: CNBC Economy, type: rss, url: "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114", poll_seconds: 180}
+  - {name: Guardian Economics, type: rss, url: "https://www.theguardian.com/business/economics/rss", poll_seconds: 300}
+  - {name: ActionForex technical, type: rss, url: "https://www.actionforex.com/feed/", lane: technical, poll_seconds: 600}
+  - name: Economic calendar
+    type: calendar
+    url: "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+    poll_seconds: 900
+    rate_limit_per_minute: 1
+    # fields: {title: title, currency: country, time: date, impact: impact, actual: actual, forecast: forecast, previous: previous}
+  # Generic JSON API example (disabled):
+  # - name: My JSON wire
+  #   type: json_api
+  #   url: "https://api.example.com/news"
+  #   items_path: data.items
+  #   fields: {id: id, title: headline, url: link, summary: body, published: time}
+  #   auth_env: MY_WIRE_TOKEN        # value read from .env
+  #   auth_header: Authorization
+  #   auth_prefix: "Bearer "
+  #   enabled: false
+  # Official US release calendar (needs FRED_API_KEY in .env):
+  # - {name: FRED release dates, type: fred_calendar, api_key_env: FRED_API_KEY, days_ahead: 14, poll_seconds: 21600}
+  # X example (needs `pip install newsdesk[x]` and a twscrape accounts db):
+  # - {name: X example account, type: x, handle: example, accounts_db: data/x_accounts.db, enabled: false}
+
+calendar:
+  source: Economic calendar     # name of the calendar source above
+  match_window_minutes: 180     # a data story must match a calendar event within this window
+  release_tolerance_minutes: 2  # a "result" story earlier than release time minus this is held
+  verify_classes: [data-release]
+
+# ── relevance ────────────────────────────────────────────────────────────────
+relevance:
+  require_signal: true          # no signal at all → held before the LLM (gate "relevance_prefilter")
+  landmark_entities: [opec, opec+]   # any mention makes the story tier 1; keep this short and deliberate
+  supply_chokepoints: [suez canal, bab el-mandeb, panama canal, strait of malacca, bosporus]
+  supply_producers: [opec member, russia, iraq, kuwait, uae, norway, nigeria]
+
+# ── entity dictionary ────────────────────────────────────────────────────────
+# Applied after the LLM: aliases/misspellings → canonical name. A "<bank> official/
+# governor/president <Name>" whose surname is not here is held (gate unknown_cb_official).
+# Roles change: review this list before going live; nothing here asserts a current title.
+entities:
+  # Examples only: one or two policymakers per central bank. Add the officials your desk covers.
+  - {canonical: Jerome Powell, surname: Powell, institution: Federal Reserve, aliases: [Jerome Powel, Jay Powel]}
+  - {canonical: Christopher Waller, surname: Waller, institution: Federal Reserve, aliases: [Chris Waller]}
+  - {canonical: Christine Lagarde, surname: Lagarde, institution: European Central Bank, aliases: [Christine Legarde]}
+  - {canonical: Isabel Schnabel, surname: Schnabel, institution: European Central Bank, aliases: [Isabelle Schnabel]}
+  - {canonical: Andrew Bailey, surname: Bailey, institution: Bank of England}
+  - {canonical: Kazuo Ueda, surname: Ueda, institution: Bank of Japan}
+  - {canonical: Tiff Macklem, surname: Macklem, institution: Bank of Canada}
+  - {canonical: Michele Bullock, surname: Bullock, institution: Reserve Bank of Australia, aliases: [Michelle Bullock]}
+  - {canonical: Martin Schlegel, surname: Schlegel, institution: Swiss National Bank}
+
+# ── categories ───────────────────────────────────────────────────────────────
+# A story gets the first category whose rule fits: classes = classifier classes it accepts;
+# require_any = at least one term must appear; lane = only items from sources with that lane.
+categories:
+  Breaking:
+    classes: [breaking, data-release, official-comment, bank-forecast-change]
+  Fundamental Analysis:
+    classes: [analysis, bank-forecast-change]
+    require_any: [inflation, rates, interest rate, central bank, gdp, employment, yields, fiscal, tariff, growth]
+  Technical Analysis:
+    classes: [technical-analysis, analysis]
+    lane: technical
+
+tags:
+  valid: [USD, EUR, GBP, JPY, CAD, AUD, NZD, CHF, CNY]
+  topic_map:                    # topics that move currencies without naming them
+    crude: [CAD, USD]
+    oil: [CAD, USD]
+    opec: [CAD, USD]
+    gold: [USD]
+
+tiers:
+  tier1_event_types: [rate-decision, nfp, cpi, gdp, pce, employment]
+  tier1_regions: [US, EU, GB, JP]
+  tier2_classes: [breaking, data-release, official-comment, bank-forecast-change]
+
+# ── approval ────────────────────────────────────────────────────────────────
+# Telegram buttons/commands, the dashboard and the CLI (`newsdesk approve <id>`) all work at the
+# same time; use whichever is to hand. Telegram is active when TELEGRAM_BOT_TOKEN and
+# TELEGRAM_CHAT_IDS are set; the dashboard when DASHBOARD_TOKEN is set.
+#   auto_approve_tiers: [2, 3]  → tier 2 and 3 publish on their own, tier 1 waits for a person
+#   auto_approve_tiers: [3]     → only tier 3 is automatic
+#   auto_approve_tiers: []      → a person approves everything
+# Tier 1 can never be automatic (config-check rejects it).
+approval:
+  auto_approve_tiers: [2, 3]
+  notify_holds: important       # all | important | none
+  approval_sla_minutes: 30
+
+# ── where stories go ─────────────────────────────────────────────────────────
+# adapter: console | webhook | wordpress | multi
+#   multi publishes every story to all `targets` at once, e.g. targets: [wordpress, webhook, console]
+#   (each target is read back after every write; a story counts as published only when all confirm).
+# Dry-run always publishes to the console file only, whatever is set here.
+publishing:
+  adapter: console
+  targets: [wordpress, webhook, console]   # used only when adapter: multi
+  console_path: data/published.jsonl
+  max_updates_per_story: 5
+  max_attempts: 3
+  lock_ttl_seconds: 300
+  default_image_url: ""
+  webhook:
+    create_url: ""              # POST new story
+    update_url: ""              # POST update; {ref} is replaced by the story reference
+    read_url: ""                # GET a story by {ref} (used to verify every write)
+    lookup_url: ""              # GET a story already published for {external_id} (optional; stops double posts after a crash)
+    featured_url: ""            # PUT/DELETE {ref} to feature/unfeature (optional)
+    token_env: WEBHOOK_TOKEN
+  wordpress:
+    base_url: ""                # https://your-site.example
+    user_env: WP_USER
+    app_password_env: WP_APP_PASSWORD
+
+featured:
+  enabled: true
+  max_regular: 6
+  ttl_hours: 3
+  super_max_hours: 12
+  window_hours: 6
+
+monitoring:
+  heartbeat_minutes: 120
+  source_fail_threshold: 3
+  alert_cooldown_minutes: 60
+  stage_stale_minutes: 15
+  sla_minutes: 20               # tier-1 event with no story this long after release → alert
+
+dedup:
+  window_hours: 12
+  title_similarity: 0.8
+  min_tokens: 5
+
+quality:
+  series_qualifiers:            # a headline about these series must name which one
+    AU: [trend, seasonally adjusted]
+    CA: [employment insurance, labour force survey]
+    GB: [claimant count, ilo]
+  forecasters: []              # private forecasters beyond the built-in list; their forecast changes must be attributed
+  boilerplate_patterns:
+    - "this (article|content) (is|was) (for informational purposes|not financial advice)"
+    - "\\bpress release\\s+\\d{1,2}/\\d{1,2}/\\d{4}\\b"
+
+focus:
+  faded: []
+  faded_ttl_days: 14
+  alarm_per_hour: 6
+
+# ── beats: one desk per currency (used by beat coverage, pulse attribution, macro chain) ─
+beats_priority: [USD, EUR, GBP, CAD, JPY]
+beats:
+  USD:
+    name: United States
+    institutions: [Federal Reserve, Fed, FOMC, Treasury, BLS, BEA, Census Bureau]
+    people: [Powell, Waller]
+    releases: [nonfarm payrolls, NFP, CPI, PCE, PPI, jobless claims, retail sales, ISM]
+    country_terms: [United States, U.S., US economy, Washington, American]
+  EUR:
+    name: Euro area
+    institutions: [ECB, European Central Bank, Eurostat, Bundesbank, Eurogroup]
+    people: [Lagarde, Schnabel]
+    releases: [HICP, euro zone inflation, euro area GDP, Ifo, ZEW]
+    country_terms: [euro zone, eurozone, euro area, Germany, France, Italy, Spain]
+  GBP:
+    name: United Kingdom
+    institutions: [Bank of England, BoE, ONS, MPC, HM Treasury]
+    people: [Bailey]
+    releases: [claimant count, UK CPI, UK GDP, average earnings]
+    country_terms: [Britain, United Kingdom, UK economy, sterling]
+  JPY:
+    name: Japan
+    institutions: [Bank of Japan, BoJ, Ministry of Finance]
+    people: [Ueda]
+    releases: [Tokyo CPI, tankan, Japan GDP]
+    country_terms: [Japan, Japanese, yen]
+  CAD:
+    name: Canada
+    institutions: [Bank of Canada, BoC, Statistics Canada]
+    people: [Macklem]
+    releases: [Labour Force Survey, Canada CPI, Canada GDP]
+    country_terms: [Canada, Canadian, loonie]
+  AUD:
+    name: Australia
+    institutions: [Reserve Bank of Australia, RBA, ABS]
+    people: [Bullock]
+    releases: [Australia CPI, Australia employment]
+    country_terms: [Australia, Australian, Aussie]
+  NZD:
+    name: New Zealand
+    institutions: [Reserve Bank of New Zealand, RBNZ, Stats NZ]
+    people: []
+    releases: [New Zealand CPI]
+    country_terms: [New Zealand, kiwi]
+  CHF:
+    name: Switzerland
+    institutions: [Swiss National Bank, SNB]
+    people: [Schlegel]
+    releases: [Swiss CPI]
+    country_terms: [Switzerland, Swiss, franc]
+
+# ── optional features ───────────────────────────────────────────────────────
+features:
+  macro_chain:                  # background brief for the model: what led to this story, what is due next
+    enabled: true
+    days: 42
+  pulse:                        # alert when FX moves sharply, with the story that explains it (or a miss)
+    enabled: false
+    provider: yahoo             # yahoo (no key) | twelvedata (TWELVEDATA_API_KEY)
+    symbols: [EURUSD, GBPUSD, USDJPY, USDCAD, AUDUSD, USDCHF, NZDUSD, EURGBP, EURJPY]
+    window_seconds: 300
+    k_sigma: 5                  # a move this many standard deviations of normal
+    min_pips: 15                # ...and at least this big
+    min_pairs: 3                # pairs that must agree before it is called a currency move
+    cooldown_seconds: 900
+  reaction:                     # add the measured price reaction to tier-1 stories (needs pulse)
+    enabled: false
+    window_minutes: 30
+    tiers: [1]
+  racer:                        # fetch official prints from the agency at release time
+    enabled: false
+    window_minutes: 20
+    races:
+      - {event_type: cpi, region: US, adapter: bls, series: cpi}
+      - {event_type: ppi, region: US, adapter: bls, series: ppi}
+      - {event_type: nfp, region: US, adapter: bls, series: nfp}
+
+topics:
+  keywords: [tariffs, trade, oil, budget, election, sanctions, housing]
+
+retention:
+  days: 30
+
+# High-impact and fiscal terms (word-boundary matched). Person names belong in entities.
+keywords:
+  fiscal: [budget, deficit, fiscal, spending cuts, austerity, sovereign debt, debt crisis, public debt,
+    debt ceiling, debt limit, bond yields, credit rating, downgrade, rating agency, finance minister,
+    fiscal watchdog]
+  high_impact: [central bank, interest rate, interest rate decision, rate hike, rate cut, policy rate,
+    federal reserve, fomc, ecb, bank of england, bank of japan, bank of canada, reserve bank of australia,
+    swiss national bank, hawkish, dovish, quantitative easing, quantitative tightening, dot plot,
+    press conference, monetary policy, inflation, core inflation, inflation expectations, deflation,
+    stagflation, consumer price index, cpi, producer price index, ppi, pce, gdp, recession, contraction,
+    employment, unemployment, unemployment rate, nonfarm payrolls, payrolls, jobless claims, job openings,
+    wage growth, average earnings, labour force survey, pmi, purchasing managers, ism, retail sales,
+    industrial production, durable goods, trade balance, consumer confidence, business climate,
+    housing starts, tariff, trade war, trade deal, sanctions, opec, opec+, oil supply, crude, brent, wti,
+    oil prices, energy prices, supply chain disruption, ceasefire, invasion, escalation, election,
+    election results, referendum, yield curve, 10-year yield, bond market, risk-off, safe haven,
+    currency intervention, dollar index, treasury, ministry of finance]

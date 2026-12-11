@@ -1,0 +1,25 @@
+# systemd unit for the pipeline. Install:
+#   sudo cp deploy/newsdesk.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now newsdesk
+[Unit]
+Description=newsdesk pipeline
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=newsdesk
+WorkingDirectory=/opt/newsdesk
+EnvironmentFile=/opt/newsdesk/.env
+ExecStart=/opt/newsdesk/.venv/bin/newsdesk run
+Restart=on-failure
+RestartSec=10
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/newsdesk/data
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

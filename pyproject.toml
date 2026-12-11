@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "newsdesk"
+version = "1.0.0"
+description = "Real-time financial news pipeline with LLM drafting, quality gates and human-in-the-loop approval."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+keywords = ["news", "llm", "data-pipeline", "human-in-the-loop", "fintech", "etl"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+dependencies = [
+  "anthropic>=2.0",
+  "pyyaml>=6",
+  "requests>=2.31",
+]
+
+[project.optional-dependencies]
+x = ["twscrape>=0.12"]
+postgres = ["psycopg[binary]>=3.1"]
+dev = ["pytest>=8", "pyflakes>=3", "ruff>=0.6"]
+
+[project.scripts]
+newsdesk = "newsdesk.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["newsdesk*"]
+
+[tool.setuptools.package-data]
+newsdesk = ["prompts/*.txt", "samples/*.tmpl", "dashboard/static/*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "UP042"]   # State keeps (str, Enum): StrEnum would change str(state)
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

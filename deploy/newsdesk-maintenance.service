@@ -1,0 +1,9 @@
+[Unit]
+Description=newsdesk retention clean-up
+
+[Service]
+Type=oneshot
+User=newsdesk
+WorkingDirectory=/opt/newsdesk
+EnvironmentFile=/opt/newsdesk/.env
+ExecStart=/opt/newsdesk/.venv/bin/newsdesk maintenance
